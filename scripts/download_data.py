@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
+import time
 from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlparse
@@ -14,6 +14,9 @@ SRC_PREFIX = f"{REPOSITORY_ROOT}/src/master/data/"
 RAW_PREFIX = f"{REPOSITORY_ROOT}/raw/master/data/"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = PROJECT_ROOT / "data"
+CHUNK_SIZE = 1024 * 1024
+PROGRESS_BAR_WIDTH = 32
+PROGRESS_UPDATE_INTERVAL = 0.2
 
 
 def parse_args() -> argparse.Namespace:
@@ -66,6 +69,48 @@ def parse_file_url(file_url: str) -> tuple[str, Path]:
     return download_url, destination
 
 
+def format_size(num_bytes: int) -> str:
+    size = float(num_bytes)
+    units = ["B", "KB", "MB", "GB", "TB"]
+
+    for unit in units:
+        if size < 1024 or unit == units[-1]:
+            if unit == "B":
+                return f"{int(size)} {unit}"
+            return f"{size:.1f} {unit}"
+        size /= 1024
+
+    return f"{num_bytes} B"
+
+
+def print_progress(
+    downloaded_bytes: int,
+    total_bytes: int | None,
+    start_time: float,
+    *,
+    done: bool = False,
+) -> None:
+    elapsed = max(time.monotonic() - start_time, 1e-6)
+    speed = downloaded_bytes / elapsed
+
+    if total_bytes:
+        fraction = min(downloaded_bytes / total_bytes, 1.0)
+        filled = int(PROGRESS_BAR_WIDTH * fraction)
+        bar = "#" * filled + "-" * (PROGRESS_BAR_WIDTH - filled)
+        line = (
+            f"\r[{bar}] {fraction * 100:6.2f}% "
+            f"{format_size(downloaded_bytes)}/{format_size(total_bytes)} "
+            f"{format_size(int(speed))}/s"
+        )
+    else:
+        line = (
+            f"\rDownloaded {format_size(downloaded_bytes)} "
+            f"at {format_size(int(speed))}/s"
+        )
+
+    print(line, end="\n" if done else "", file=sys.stderr, flush=True)
+
+
 def download_file(file_url: str, destination: Path, overwrite: bool) -> None:
     if destination.exists() and not overwrite:
         raise FileExistsError(
@@ -87,8 +132,37 @@ def download_file(file_url: str, destination: Path, overwrite: bool) -> None:
                     "Check that the URL points to a downloadable dataset file."
                 )
 
+            content_length = response.headers.get("Content-Length")
+            total_bytes = int(content_length) if content_length else None
+            start_time = time.monotonic()
+            last_update = start_time
+
+            print(
+                f"Downloading {format_path(destination)}"
+                + (
+                    f" ({format_size(total_bytes)})" if total_bytes is not None else ""
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
+
             with temp_path.open("wb") as target:
-                shutil.copyfileobj(response, target)
+                downloaded_bytes = 0
+
+                while True:
+                    chunk = response.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+
+                    target.write(chunk)
+                    downloaded_bytes += len(chunk)
+
+                    now = time.monotonic()
+                    if now - last_update >= PROGRESS_UPDATE_INTERVAL:
+                        print_progress(downloaded_bytes, total_bytes, start_time)
+                        last_update = now
+
+            print_progress(downloaded_bytes, total_bytes, start_time, done=True)
         temp_path.replace(destination)
     except Exception:
         temp_path.unlink(missing_ok=True)
