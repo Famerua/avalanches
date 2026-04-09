@@ -1,5 +1,6 @@
 import numpy as np
 from scipy.io import loadmat
+from scipy.integrate import trapezoid
 from scipy.signal import butter, filtfilt, welch
 import pandas as pd
 
@@ -102,9 +103,9 @@ def exclude_sleep_states(lfp, fs, win_size=2.0, step_size=1.0, slow_band=(1, 10)
         freqs, psd = welch(segment, fs=fs, nperseg=win_samples, axis=-1)
         
         # Total power and slow-wave power
-        total_power = np.trapz(psd, freqs, axis=-1)
+        total_power = trapezoid(psd, freqs, axis=-1)
         slow_mask = (freqs >= slow_band[0]) & (freqs <= slow_band[1])
-        slow_power = np.trapz(psd[:, slow_mask], freqs[slow_mask], axis=-1)
+        slow_power = trapezoid(psd[:, slow_mask], freqs[slow_mask], axis=-1)
         
         # Fraction of power in slow band
         frac_slow = slow_power / total_power
