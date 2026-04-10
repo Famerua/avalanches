@@ -43,9 +43,29 @@ def read_signal(data_path, signal_type = 'lfp', sampling_rate = 500):
 def high_pass_filter(signal, cutoff_freq, filter_order = 3, sfreq = 500):
     # normalised cutoff = Cutoff ÷ Nyquist
     # Nyquist frequency is half the sampling frequency
+    signal = np.asarray(signal)
+    if signal.ndim != 2:
+        raise ValueError(
+            "high_pass_filter expects a 2D array with shape (n_channels, n_samples). "
+            "For one electrode use high_pass_filter_single."
+        )
 
     b, a = butter(filter_order, cutoff_freq / (sfreq / 2), btype='highpass')
     signal_filtered = np.array([filtfilt(b, a, signal[ch,:]) for ch in range(signal.shape[0])])
+
+    return signal_filtered
+
+
+def high_pass_filter_single(signal, cutoff_freq, filter_order = 3, sfreq = 500):
+    """High-pass filter for a single electrode (1D array)."""
+    signal = np.asarray(signal)
+    if signal.ndim != 1:
+        raise ValueError(
+            "high_pass_filter_single expects a 1D array with shape (n_samples)."
+        )
+
+    b, a = butter(filter_order, cutoff_freq / (sfreq / 2), btype='highpass')
+    signal_filtered = filtfilt(b, a, signal)
 
     return signal_filtered
 
@@ -135,6 +155,87 @@ def exclude_sleep_states(lfp, fs, win_size=2.0, step_size=1.0, slow_band=(1, 10)
     print(f"Removed {(~awake_mask).mean()*100:.1f}% of the data (sleep periods).")
 
     return lfp_awake, awake_mask, means, stds
+
+
+def exclude_sleep_states_single(signal, fs, win_size=2.0, step_size=1.0, slow_band=(1, 10)):
+    """
+    Exclude sleep periods from a single-channel LFP signal based on slow-wave dominance.
+
+    Parameters
+    ----------
+    signal : ndarray
+        1D LFP data of shape (n_timesteps,)
+    fs : float
+        Sampling frequency (Hz)
+    win_size : float
+        Window length in seconds (default 2 s)
+    step_size : float
+        Step size between windows in seconds (default 1 s)
+    slow_band : tuple
+        Frequency range for slow-wave activity (default 1–10 Hz)
+
+    Returns
+    -------
+    signal_awake : ndarray
+        Signal with sleep segments substituted by awake mean
+    awake_mask : ndarray
+        Boolean mask of awake time points (True = awake, False = sleep)
+    mean_awake : float
+        Mean value over awake time points
+    std_awake : float
+        Standard deviation over awake time points
+    """
+    signal = np.asarray(signal)
+    if signal.ndim != 1:
+        raise ValueError(
+            "exclude_sleep_states_single expects a 1D array with shape (n_samples)."
+        )
+
+    n_t = signal.shape[0]
+    win_samples = int(win_size * fs)
+    step_samples = int(step_size * fs)
+
+    if win_samples <= 0 or step_samples <= 0:
+        raise ValueError("win_size and step_size must produce positive sample counts.")
+    if win_samples > n_t:
+        raise ValueError("win_size is too large for the provided signal length.")
+
+    starts = np.arange(0, n_t - win_samples + 1, step_samples)
+    sleep_mask = np.zeros(len(starts), dtype=bool)
+
+    for i, start in enumerate(starts):
+        end = start + win_samples
+        segment = signal[start:end]
+
+        freqs, psd = welch(segment, fs=fs, nperseg=win_samples, axis=-1)
+
+        total_power = trapezoid(psd, freqs, axis=-1)
+        slow_mask = (freqs >= slow_band[0]) & (freqs <= slow_band[1])
+        slow_power = trapezoid(psd[slow_mask], freqs[slow_mask], axis=-1)
+
+        frac_slow = slow_power / total_power
+        if frac_slow > 0.9:
+            sleep_mask[i] = True
+
+    awake_mask = np.ones(n_t, dtype=bool)
+    for i, start in enumerate(starts):
+        if sleep_mask[i]:
+            end = start + win_samples
+            awake_mask[start:end] = False
+
+    if np.any(awake_mask):
+        mean_awake = float(np.mean(signal[awake_mask]))
+        std_awake = float(np.std(signal[awake_mask]))
+    else:
+        mean_awake = float(np.mean(signal))
+        std_awake = float(np.std(signal))
+
+    signal_awake = np.copy(signal)
+    signal_awake[~awake_mask] = mean_awake
+
+    print(f"Removed {(~awake_mask).mean()*100:.1f}% of the data (sleep periods).")
+
+    return signal_awake, awake_mask, mean_awake, std_awake
 
 
 
